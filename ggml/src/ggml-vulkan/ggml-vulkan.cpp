@@ -4307,7 +4307,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_dsv4_hc_post_f32,       "dsv4_hc_post_f32",       dsv4_hc_post_f32_len, dsv4_hc_post_f32_data, "main", 5, sizeof(vk_op_dsv4_hc_post_push_constants), {256, 1, 1}, { 256, 1 }, 1);
     ggml_vk_create_pipeline(device, device->pipeline_dsv4_hc_post_nocomb_f32,"dsv4_hc_post_nocomb_f32",dsv4_hc_post_f32_len, dsv4_hc_post_f32_data, "main", 5, sizeof(vk_op_dsv4_hc_post_push_constants), {256, 1, 1}, { 256, 0 }, 1);
 
-    const uint32_t top_k_mask_wg = std::min({256u, device->properties.limits.maxComputeWorkGroupInvocations, device->properties.limits.maxComputeWorkGroupSize[0]});
+    const uint32_t top_k_mask_wg = std::min({512u, device->properties.limits.maxComputeWorkGroupInvocations, device->properties.limits.maxComputeWorkGroupSize[0]});
     ggml_vk_create_pipeline(device, device->pipeline_top_k_mask_f16, "top_k_mask_f16", top_k_mask_f16_len, top_k_mask_f16_data, "main", 6, sizeof(vk_op_top_k_mask_push_constants), {1, 1, 1}, {top_k_mask_wg}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_top_k_mask_f32, "top_k_mask_f32", top_k_mask_f32_len, top_k_mask_f32_data, "main", 6, sizeof(vk_op_top_k_mask_push_constants), {1, 1, 1}, {top_k_mask_wg}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_mul_mat_scale_f32, "mul_mat_scale_f32", mul_mat_scale_f32_len, mul_mat_scale_f32_data, "main", 3, sizeof(vk_op_mul_mat_scale_push_constants), {1, 1, 1}, {}, 1);
@@ -4365,6 +4365,18 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     for (ggml_type k_type : lightning_indexer_k_types) {
         const std::string name = "lightning_indexer_" + std::string(ggml_type_name(k_type)) + "_k_f32";
         ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_f32[k_type], name.c_str(), lightning_indexer_f32_len, lightning_indexer_f32_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type)}, 1, true);
+        const std::string dec_name = "lightning_indexer_decode_" + std::string(ggml_type_name(k_type)) + "_k_f32";
+        ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_decode_f32[k_type], dec_name.c_str(), lightning_indexer_decode_f32_len, lightning_indexer_decode_f32_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type)}, 1, true);
+#if defined(GGML_VULKAN_COOPMAT_GLSLC_SUPPORT)
+        const bool li_sg32_ok = device->subgroup_size_control
+            ? (device->subgroup_min_size <= 32u && 32u <= device->subgroup_max_size)
+            : (device->subgroup_size == 32u);
+        if (device->coopmat_support && device->coopmat_support_16x16x16_f32acc && li_sg32_ok &&
+            device->properties.limits.maxComputeSharedMemorySize >= 32768u) {
+            const std::string cm1_name = "lightning_indexer_cm1_" + std::string(ggml_type_name(k_type)) + "_k_f32";
+            ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_cm1_f32[k_type], cm1_name.c_str(), lightning_indexer_f32_cm1_len, lightning_indexer_f32_cm1_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type)}, 1, true, true, 32u);
+        }
+#endif
     }
 
     {
@@ -9592,18 +9604,6 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     vk_fa_tuning_params tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, 32, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
     const uint32_t max_gqa = std::min(tuning_params.block_rows, 32u);
 
-    if (N <= 8 && qk_ratio > 1 && qk_ratio <= max_gqa &&
-        qk_ratio * nek2 == neq2 && nek2 == nev2 && nem2 <= 1) {
-        // grouped query attention - make the N dimension equal to gqa_ratio, reduce
-        // workgroups proportionally in y dimension. The shader will detect gqa_ratio > 1
-        // and change addressing calculations to index Q's dimension 2.
-        gqa_ratio = qk_ratio;
-        N = gqa_ratio;
-        workgroups_y /= gqa_ratio;
-    }
-
-    tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
-
     float scale         = 1.0f;
     float max_bias      = 0.0f;
     float logit_softcap = 0.0f;
@@ -9620,6 +9620,26 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     const int32_t n_kv_max = mask ? ggml_get_op_params_i32(dst, 4) : 0;
     static const bool disable_sparse = getenv("GGML_VK_FA_SPARSE_DISABLE") != nullptr;
     const bool kv_f16 = k_type_eff == GGML_TYPE_F16 && v_type_eff == GGML_TYPE_F16;
+    const int64_t sparse_prefill_min_ratio = tuning_params.path == FA_COOPMAT2 ? 8 : (kv_f16 ? 4 : 16);
+    const uint64_t sparse_prefill_idx_sz = n_kv_max > 0 ? sizeof(int32_t) * (uint64_t)n_kv_max * nem1 * nem2 * nem3 : 0;
+    const bool sparse_prefill = N > 8 && !disable_sparse && n_kv_max > 0 && mask &&
+                                max_bias == 0.0f && logit_softcap == 0.0f &&
+                                nem0 == KV &&
+                                (int64_t)KV >= std::max<int64_t>(4096, sparse_prefill_min_ratio * (int64_t)n_kv_max) &&
+                                sparse_prefill_idx_sz <= ctx->device->properties.limits.maxStorageBufferRange &&
+                                sparse_prefill_idx_sz <= ctx->device->max_buffer_size;
+
+    if ((N <= 8 || sparse_prefill) && qk_ratio > 1 && qk_ratio <= max_gqa &&
+        qk_ratio * nek2 == neq2 && nek2 == nev2 && nem2 <= 1) {
+        // grouped query attention - make the N dimension equal to gqa_ratio, reduce
+        // workgroups proportionally in y dimension. The shader will detect gqa_ratio > 1
+        // and change addressing calculations to index Q's dimension 2.
+        gqa_ratio = qk_ratio;
+        N = gqa_ratio;
+        workgroups_y /= gqa_ratio;
+    }
+
+    tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
     // cm2 dense is fast, so it needs a larger reduction to win.
     // With quantized K/V, sparse only breaks even around 16x (measured on RDNA3/RDNA4).
     const int64_t min_ratio = tuning_params.path == FA_COOPMAT2 ? 4 : (kv_f16 ? 2 : 16);
@@ -11788,20 +11808,26 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
     const ggml_tensor * w = dst->src[2];
     const ggml_tensor * m = dst->src[3];
 
-    vk_pipeline pipeline = ggml_vk_op_get_pipeline(ctx, q, k, w, dst, dst->op);
-    GGML_ASSERT(pipeline != nullptr);
-
-    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
-
     const uint32_t n_kv      = k->ne[2];
     const uint32_t n_heads   = q->ne[1];
     const uint32_t n_tokens  = q->ne[2];
     const uint32_t n_streams = q->ne[3];
     const uint32_t n_masks   = m->ne[3];
 
-    // one workgroup per tile of 64 keys and 8 tokens, see lightning_indexer.comp
-    const uint32_t n_tiles_kv = CEIL_DIV(n_kv, 64);
-    const uint32_t n_tiles_t  = CEIL_DIV(n_tokens, 8);
+    const bool use_decode = (n_tokens <= 4u) && ctx->device->pipeline_lightning_indexer_decode_f32[k->type] != nullptr;
+    const bool use_cm1    = !use_decode && (n_tokens >= 16u) && ctx->device->pipeline_lightning_indexer_cm1_f32[k->type] != nullptr;
+
+    vk_pipeline pipeline = use_decode
+        ? ctx->device->pipeline_lightning_indexer_decode_f32[k->type]
+        : (use_cm1
+            ? ctx->device->pipeline_lightning_indexer_cm1_f32[k->type]
+            : ggml_vk_op_get_pipeline(ctx, q, k, w, dst, dst->op));
+    GGML_ASSERT(pipeline != nullptr);
+
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+
+    const uint32_t n_tiles_kv = use_decode ? CEIL_DIV(n_kv, 256u) : CEIL_DIV(n_kv, 64u);
+    const uint32_t n_tiles_t  = use_decode ? n_tokens : (use_cm1 ? CEIL_DIV(n_tokens, 32u) : CEIL_DIV(n_tokens, 8u));
 
     // q, w and dst are f32 and m is f16, so their strides are passed in elements;
     // k may be quantized, so its strides stay in bytes
@@ -13033,9 +13059,12 @@ void ggml_vk_topk(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_
     uint32_t nrows = ggml_nrows(src0);
     uint32_t k = dst->ne[0];
 
-    // tournament path is faster where it fits; use radix-select only past its k limit
+    // tournament path is faster for small k; for large k over wide rows (e.g. QSA k=512 over 8k+ pools),
+    // the tournament only halves per pass (4-6+ VRAM passes), while single-pass radix-select runs in one launch.
     const uint32_t k_min_pipeline = std::max((uint32_t) log2f(float(k)) + 1, ctx->device->subgroup_size_log2);
-    if (k_min_pipeline >= num_topk_pipelines || ctx->device->pipeline_topk_f32[k_min_pipeline] == nullptr) {
+    const bool use_radix_large_k = ctx->device->pipeline_topk_radix_f32 != nullptr &&
+                                   k >= 256 && ncols >= 4 * k;
+    if (use_radix_large_k || k_min_pipeline >= num_topk_pipelines || ctx->device->pipeline_topk_f32[k_min_pipeline] == nullptr) {
         vk_pipeline pipeline = ctx->device->pipeline_topk_radix_f32;
         GGML_ASSERT(pipeline != nullptr);
 
