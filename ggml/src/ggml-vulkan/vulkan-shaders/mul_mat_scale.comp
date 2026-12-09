@@ -1,0 +1,63 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : enable
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform parameter {
+    uint total;
+    uint ne0;
+    uint ne1;
+    uint ne2;
+    uint s_ne0;
+    uint s_ne1;
+    uint s_ne2;
+    uint s_ne3;
+    uint s_nb0;
+    uint s_nb1;
+    uint s_nb2;
+    uint s_nb3;
+    uint is_per_expert;
+    uint d_offset;
+    uint s_offset;
+    uint id_offset;
+} p;
+
+layout (binding = 0) buffer D { float data_d[]; };
+layout (binding = 1) readonly buffer S { float data_s[]; };
+layout (binding = 2) readonly buffer I { int data_id[]; };
+
+void main() {
+    const uint stride = gl_NumWorkGroups.x * 256u;
+
+    if (p.is_per_expert != 0u) {
+        for (uint i = gl_GlobalInvocationID.x; i < p.total; i += stride) {
+            const uint i0 = i % p.ne0;
+            const uint t  = i / p.ne0;
+            const uint i1 = t % p.ne1;
+            const uint i2 = t / p.ne1;
+            const int expert = data_id[p.id_offset + i1 * p.s_nb2 + i2 * p.s_nb3];
+            const float sc = data_s[p.s_offset + i0 * p.s_nb0 + uint(expert) * p.s_nb1];
+            data_d[p.d_offset + i] *= sc;
+        }
+    } else if (p.s_ne0 == 1u && p.s_ne1 == 1u && p.s_ne2 == 1u && p.s_ne3 == 1u) {
+        const float sc = data_s[p.s_offset];
+        for (uint i = gl_GlobalInvocationID.x; i < p.total; i += stride) {
+            data_d[p.d_offset + i] *= sc;
+        }
+    } else {
+        for (uint i = gl_GlobalInvocationID.x; i < p.total; i += stride) {
+            const uint i0 = i % p.ne0;
+            uint t = i / p.ne0;
+            const uint i1 = t % p.ne1;
+            t /= p.ne1;
+            const uint i2 = t % p.ne2;
+            const uint i3 = t / p.ne2;
+            const uint sidx = (i0 % p.s_ne0) * p.s_nb0
+                            + (i1 % p.s_ne1) * p.s_nb1
+                            + (i2 % p.s_ne2) * p.s_nb2
+                            + (i3 % p.s_ne3) * p.s_nb3;
+            data_d[p.d_offset + i] *= data_s[p.s_offset + sidx];
+        }
+    }
+}

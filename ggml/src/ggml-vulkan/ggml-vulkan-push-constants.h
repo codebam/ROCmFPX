@@ -276,6 +276,25 @@ struct vk_op_top_k_mask_push_constants {
     uint32_t d_offset;
 };
 
+struct vk_op_mul_mat_scale_push_constants {
+    uint32_t total;
+    uint32_t ne0;
+    uint32_t ne1;
+    uint32_t ne2;
+    uint32_t s_ne0;
+    uint32_t s_ne1;
+    uint32_t s_ne2;
+    uint32_t s_ne3;
+    uint32_t s_nb0;
+    uint32_t s_nb1;
+    uint32_t s_nb2;
+    uint32_t s_nb3;
+    uint32_t is_per_expert;
+    uint32_t d_offset;
+    uint32_t s_offset;
+    uint32_t id_offset;
+};
+
 struct vk_op_count_experts_push_constants {
     uint32_t ne00;
     uint32_t ne01;
