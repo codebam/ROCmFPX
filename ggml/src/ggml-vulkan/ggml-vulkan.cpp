@@ -3565,6 +3565,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                     {GGML_TYPE_Q1_0_ROCMFPT, "mul_mat_vec_rocmfpt_q8_1_f32", arr_dmmv_rocmfpt_q8_1_f32_len[reduc], arr_dmmv_rocmfpt_q8_1_f32_data[reduc], rm_iq_int(i)},
                     {GGML_TYPE_Q4_0_ROCMFP4, "mul_mat_vec_rocmfp4_q8_1_f32", arr_dmmv_rocmfp4_q8_1_f32_len[reduc], arr_dmmv_rocmfp4_q8_1_f32_data[reduc], 2*rm_stdq_int},
                     {GGML_TYPE_Q4_0_ROCMFP4_FAST, "mul_mat_vec_rocmfp4_fast_q8_1_f32", arr_dmmv_rocmfp4_fast_q8_1_f32_len[reduc], arr_dmmv_rocmfp4_fast_q8_1_f32_data[reduc], 2*rm_stdq_int},
+                    {GGML_TYPE_Q6_0_ROCMFPX, "mul_mat_vec_rocmfpx_fp6_q8_1_f32", arr_dmmv_rocmfpx_fp6_q8_1_f32_len[reduc], arr_dmmv_rocmfpx_fp6_q8_1_f32_data[reduc], 2*rm_stdq_int},
                 };
 
                 const bool use_four_rows = is_rdna3_or_4 && i >= 4;
@@ -3680,6 +3681,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_Q4_0_ROCMFP4], "mul_mat_vec_id_rocmfp4_q8_1_f32", arr_dmmv_id_rocmfp4_q8_1_f32_len[reduc], arr_dmmv_id_rocmfp4_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_id(2*rm_stdq_int), 1, 1}, {wg_size_subgroup_int, rm_id(2*rm_stdq_int)}, 1, true, use_subgroups, subgroup_size_int);
             ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_Q4_0_ROCMFP4_FAST], "mul_mat_vec_id_rocmfp4_fast_q8_1_f32", arr_dmmv_id_rocmfp4_fast_q8_1_f32_len[reduc], arr_dmmv_id_rocmfp4_fast_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_id(2*rm_stdq_int), 1, 1}, {wg_size_subgroup_int, rm_id(2*rm_stdq_int)}, 1, true, use_subgroups, subgroup_size_int);
+            ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_Q6_0_ROCMFPX], "mul_mat_vec_id_rocmfpx_fp6_q8_1_f32", arr_dmmv_id_rocmfpx_fp6_q8_1_f32_len[reduc], arr_dmmv_id_rocmfpx_fp6_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {rm_id(2*rm_stdq_int), 1, 1}, {wg_size_subgroup_int, rm_id(2*rm_stdq_int)}, 1, true, use_subgroups, subgroup_size_int);
         }
 #endif // GGML_VULKAN_INTEGER_DOT_GLSLC_SUPPORT
     }
@@ -6540,6 +6542,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context * 
             case GGML_TYPE_IQ4_XS:
             case GGML_TYPE_Q4_0_ROCMFP4:
             case GGML_TYPE_Q4_0_ROCMFP4_FAST:
+            case GGML_TYPE_Q6_0_ROCMFPX:
             case GGML_TYPE_ROCMIQ2_XXS:
             case GGML_TYPE_ROCMIQ1_S:
             case GGML_TYPE_Q1_0_ROCMFPT:
@@ -6643,6 +6646,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec_id(ggml_backend_vk_context
             case GGML_TYPE_IQ4_XS:
             case GGML_TYPE_Q4_0_ROCMFP4:
             case GGML_TYPE_Q4_0_ROCMFP4_FAST:
+            case GGML_TYPE_Q6_0_ROCMFPX:
             case GGML_TYPE_ROCMIQ2_XXS:
             case GGML_TYPE_ROCMIQ1_S:
             case GGML_TYPE_Q1_0_ROCMFPT:
@@ -7816,7 +7820,8 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
     case VK_VENDOR_ID_AMD:
         // IQ1: the float path copies the 4 KB grid into shared memory per workgroup, which short MoE expert rows
         // (k < 2048) do not amortize; MMVQ is 1.3-1.75x faster there on the 8060S (RDNA3.5)
-        if (src0_type == GGML_TYPE_IQ1_S || src0_type == GGML_TYPE_IQ1_M || src0_type == GGML_TYPE_ROCMIQ1_S) {
+        if (src0_type == GGML_TYPE_IQ1_S || src0_type == GGML_TYPE_IQ1_M || src0_type == GGML_TYPE_ROCMIQ1_S ||
+            src0_type == GGML_TYPE_Q6_0_ROCMFPX) {
             return true;
         }
         // ROCmIQ2_XXS: the float kernel is as fast or faster at every shape measured on the 8060S (k = 512 expert
@@ -9006,7 +9011,7 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
     ctx->prealloc_split_k_need_sync = true;
 }
 
-static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
+static bool ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
     ggml_tensor * dst = cgraph->nodes[node_idx];
     ggml_tensor * src0 = dst->src[0];
     ggml_tensor * src1 = dst->src[1];
@@ -9201,6 +9206,7 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
     }
 
     uint32_t fusion_flags = 0;
+    bool scale_folded = false;
 
     if (n_fused_after > 0) {
         const ggml_tensor * bias = cgraph->nodes[node_idx + 1]->src[1];
@@ -9220,6 +9226,16 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
         } else {
             GGML_ASSERT(cgraph->nodes[node_idx + 1]->op == GGML_OP_ADD_ID);
             fusion_flags |= MAT_VEC_FUSION_FLAGS_BIAS0;
+        }
+    } else {
+        // Fold per-expert ggml_get_src_scale(dst, 0) directly via SCALE0_BYID (zero extra kernel/barrier).
+        const ggml_tensor * src_scale = ggml_get_src_scale(dst, 0);
+        if (src_scale != nullptr && src_scale->type == GGML_TYPE_F32 &&
+            ggml_is_contiguous(src_scale) && ggml_nelements(src_scale) == src0->ne[2] &&
+            get_misalign_bytes(ctx, src_scale) == 0) {
+            d_F0 = ggml_vk_tensor_subbuffer(ctx, src_scale);
+            fusion_flags |= MAT_VEC_FUSION_FLAGS_SCALE0_BYID;
+            scale_folded = true;
         }
     }
 
@@ -9257,6 +9273,7 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
     if (y_non_contig || quantize_y) {
         ctx->prealloc_y_need_sync = true;
     }
+    return scale_folded;
 }
 
 // MoE up + gate + SWIGLU of one token in one pass (ROCmIQ2_XXS experts, mul_mat_vecq_expert.comp with GATE_GLU):
@@ -9355,16 +9372,17 @@ bool ggml_vk_use_mul_mat_vec_id(const struct ggml_cgraph * cgraph, int node_idx)
     return ggml_vk_use_mul_mat_vec_id(cgraph->nodes[node_idx]);
 }
 
-void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
+bool ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
     ggml_tensor * dst = cgraph->nodes[node_idx];
     ggml_tensor * src0 = dst->src[0];
     ggml_tensor * src1 = dst->src[1];
     ggml_tensor * src2 = dst->src[2];
     VK_LOG_DEBUG("ggml_vk_mul_mat_id(" << src0 << ", " << src1 << ", " << src2 << ", " << dst << ")");
     if (ggml_vk_use_mul_mat_vec_id(cgraph, node_idx)) {
-        ggml_vk_mul_mat_vec_id_q_f16(ctx, subctx, cgraph, node_idx);
+        return ggml_vk_mul_mat_vec_id_q_f16(ctx, subctx, cgraph, node_idx);
     } else {
         ggml_vk_mul_mat_id_q_f16(ctx, subctx, src0, src1, src2, dst);
+        return false;
     }
 }
 
@@ -14445,8 +14463,8 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         if (ctx->fused_moe_glu) {
             ggml_vk_moe_glu(ctx, compute_ctx, cgraph, node_idx);
         } else {
-            ggml_vk_mul_mat_id(ctx, compute_ctx, cgraph, node_idx);
-            if (ggml_get_src_scale(node, 0) != nullptr) {
+            const bool scale_folded = ggml_vk_mul_mat_id(ctx, compute_ctx, cgraph, node_idx);
+            if (!scale_folded && ggml_get_src_scale(node, 0) != nullptr) {
                 ggml_vk_mul_mat_scale(ctx, compute_ctx, node);
             }
         }

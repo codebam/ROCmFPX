@@ -721,10 +721,17 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
 }
 
 vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
-    return vec4(rocmfpx_fp6_dequant(ib, iqs + 0u, a_offset),
-                rocmfpx_fp6_dequant(ib, iqs + 1u, a_offset),
-                rocmfpx_fp6_dequant(ib, iqs + 2u, a_offset),
-                rocmfpx_fp6_dequant(ib, iqs + 3u, a_offset));
+    const float d = ue4m3_to_fp32(data_a[a_offset + ib].e[iqs >> 4]);
+    const uint b = (iqs >> 2) * 3u;
+    const uint w = uint(data_a[a_offset + ib].qs[b])
+                 | (uint(data_a[a_offset + ib].qs[b + 1u]) << 8)
+                 | (uint(data_a[a_offset + ib].qs[b + 2u]) << 16);
+    return vec4(
+        float(kvalues_rocmfpx_fp6_const[ w        & 0x3Fu]),
+        float(kvalues_rocmfpx_fp6_const[(w >>  6) & 0x3Fu]),
+        float(kvalues_rocmfpx_fp6_const[(w >> 12) & 0x3Fu]),
+        float(kvalues_rocmfpx_fp6_const[(w >> 18) & 0x3Fu])
+    ) * d;
 }
 #endif
 
