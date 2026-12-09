@@ -262,14 +262,13 @@ void write_row(const uint row, float v, float vg) {
 void row_dots(const uint ib, const uint g, const ivec4 bq[4], const vec2 bd, out float v, out float vg) {
     group_t q;
     LOAD_GROUP(data_a, data_a_packed16, ib, g, q)
+    v = group_dot(q, g, bq, bd);
 #ifdef GATE_GLU
-    group_t qg;
-    LOAD_GROUP(data_ag, data_ag_packed16, ib, g, qg)
-    vg = group_dot(qg, g, bq, bd);
+    LOAD_GROUP(data_ag, data_ag_packed16, ib, g, q)
+    vg = group_dot(q, g, bq, bd);
 #else
     vg = 0.0;
 #endif
-    v = group_dot(q, g, bq, bd);
 }
 
 void main() {

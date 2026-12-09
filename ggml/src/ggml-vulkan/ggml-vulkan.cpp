@@ -3672,9 +3672,10 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                 CREATE_EXPERT(GGML_TYPE_IQ3_XXS, iq3_xxs)
 #undef CREATE_EXPERT
                 if (w == 0) {
+                    const uint32_t er_fp4 = 8;
                     ggml_vk_create_pipeline(device, device->pipeline_expert_glu[0][GGML_TYPE_Q4_0_ROCMFP4_FAST], "mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu",
                         mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_len, mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1,
-                        sizeof(vk_mat_vec_id_push_constants), {er, 1, 1}, {device->subgroup_size, er}, 1, true, true, device->subgroup_size);
+                        sizeof(vk_mat_vec_id_push_constants), {er_fp4, 1, 1}, {device->subgroup_size, er_fp4}, 1, true, true, device->subgroup_size);
                     ggml_vk_create_pipeline(device, device->pipeline_expert_glu[1][GGML_TYPE_Q4_0_ROCMFP4_FAST], "mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_short",
                         mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_len, mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1,
                         sizeof(vk_mat_vec_id_push_constants), {er_short, 1, 1}, {device->subgroup_size, er_short}, 1, true, true, device->subgroup_size);
