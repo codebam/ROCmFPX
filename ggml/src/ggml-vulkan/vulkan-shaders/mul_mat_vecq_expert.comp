@@ -38,7 +38,11 @@ layout (binding = 6) readonly buffer AG_PACKED16 {A_TYPE_PACKED16 data_ag_packed
 #endif
 #endif
 
+#if defined(DATA_A_ROCMFP4_FAST)
+#define BLOCKS_PER_GROUP 2u
+#else
 #define GROUPS_PER_BLOCK 4u
+#endif
 
 // sign masks of 8 weights from their 8 sign bits
 uvec2 sign_masks(const uint signs) {
@@ -138,6 +142,57 @@ float group_dot(const group_t q, const uint g, const ivec4 bq[4], const vec2 bd)
     }
     return 0.25 * q.d * r;
 }
+
+#elif defined(DATA_A_ROCMFP4_FAST)
+void init_tables() {}
+
+// Two 32-weight block_rocmfp4_fast blocks = 64 weights matching half a block_q8_1_x4
+struct group_t {
+    uint32_t q0[4];
+    uint32_t q1[4];
+    uint8_t e0;
+    uint8_t e1;
+};
+
+#define LOAD_ROCMFP4_FAST_BLK(BUF, ib, qarr, eout) \
+    [[unroll]] for (uint w = 0u; w < 4u; ++w) { \
+        qarr[w] = pack32(u8vec4(BUF[ib].qs[w * 4u], BUF[ib].qs[w * 4u + 1u], \
+                                BUF[ib].qs[w * 4u + 2u], BUF[ib].qs[w * 4u + 3u])); \
+    } \
+    eout = BUF[ib].e;
+
+#define LOAD_GROUP(BUF, BUF16, ib, g, q) \
+    LOAD_ROCMFP4_FAST_BLK(BUF, ib, q.q0, q.e0) \
+    LOAD_ROCMFP4_FAST_BLK(BUF, (ib) + 1u, q.q1, q.e1)
+
+int32_t rocmfp4_fast_lut4(const uint32_t v) {
+    const u8vec4 idx = unpack8(v & 0x0F0F0F0Fu);
+    return pack32(i8vec4(kvalues_rocmfp4[idx.x], kvalues_rocmfp4[idx.y],
+                         kvalues_rocmfp4[idx.z], kvalues_rocmfp4[idx.w]));
+}
+
+float group_dot(const group_t q, const uint g, const ivec4 bq[4], const vec2 bd) {
+    const int32_t s0 =
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q0[0]),       bq[0].x) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q0[1]),       bq[0].y) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q0[2]),       bq[0].z) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q0[3]),       bq[0].w) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q0[0] >> 4u), bq[1].x) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q0[1] >> 4u), bq[1].y) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q0[2] >> 4u), bq[1].z) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q0[3] >> 4u), bq[1].w);
+    const int32_t s1 =
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q1[0]),       bq[2].x) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q1[1]),       bq[2].y) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q1[2]),       bq[2].z) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q1[3]),       bq[2].w) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q1[0] >> 4u), bq[3].x) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q1[1] >> 4u), bq[3].y) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q1[2] >> 4u), bq[3].z) +
+        dotPacked4x8EXT(rocmfp4_fast_lut4(q.q1[3] >> 4u), bq[3].w);
+    return fma(bd.x * ue4m3_to_fp32(q.e0), float(s0),
+               bd.y * ue4m3_to_fp32(q.e1) * float(s1));
+}
 #endif
 
 uint a_offset, b_offset, d_offset;
@@ -230,7 +285,11 @@ void main() {
     get_offsets(a_offset, b_offset, d_offset);
 
     const uint nb  = p.ncols / QUANT_K;          // blocks per row
+#if defined(DATA_A_ROCMFP4_FAST)
+    const uint ng  = nb / BLOCKS_PER_GROUP;      // 64-weight groups per row
+#else
     const uint ng  = GROUPS_PER_BLOCK * nb;      // 64-weight groups per row
+#endif
     uint L = 1u;
     while (2u * L <= ng && 2u * L <= gl_SubgroupSize && 2u * L <= gl_WorkGroupSize.x) {
         L *= 2u;
@@ -247,8 +306,13 @@ void main() {
         ivec4 bq[4];
         vec2 bd;
         load_b(bx0, j, bq, bd);
+#if defined(DATA_A_ROCMFP4_FAST)
+        const uint ib0 = a_offset + (first_row + rg) * nb + j * BLOCKS_PER_GROUP;
+        const uint g = 0u;
+#else
         const uint ib0 = a_offset + (first_row + rg) * nb + j / GROUPS_PER_BLOCK;
         const uint g = j % GROUPS_PER_BLOCK;
+#endif
         for (uint s = 0; s < steps; ++s) {
             const uint r0 = s * rp + rg;
             float v = 0.0, vg = 0.0;
@@ -277,7 +341,11 @@ void main() {
                     vec2 bd;
                     load_b(bx0, c, bq, bd);
                     float v, vg;
+#if defined(DATA_A_ROCMFP4_FAST)
+                    row_dots(ibr + c * BLOCKS_PER_GROUP, 0u, bq, bd, v, vg);
+#else
                     row_dots(ibr + c / GROUPS_PER_BLOCK, c % GROUPS_PER_BLOCK, bq, bd, v, vg);
+#endif
                     acc += v;
                     accg += vg;
                 }
