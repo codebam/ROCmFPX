@@ -207,6 +207,29 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
 }
 #endif
 
+#if defined(DATA_A_ROCMFPX_FP3)
+// 8 sequential 3-bit codes per call (iqs in 0..3): 24 bits = 3 bytes.
+// Elements 0..15 share e[0] (iqs < 2), elements 16..31 share e[1] (iqs >= 2).
+FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
+    const uint b = iqs * 3u;
+    const uint w = uint(data_a[ib_a].qs[b     ])
+                 | (uint(data_a[ib_a].qs[b + 1u]) << 8)
+                 | (uint(data_a[ib_a].qs[b + 2u]) << 16);
+    const int32_t q0 = pack32(i8vec4(
+        kvalues_rocmfpx_fp3_const[ w        & 7u],
+        kvalues_rocmfpx_fp3_const[(w >>  3) & 7u],
+        kvalues_rocmfpx_fp3_const[(w >>  6) & 7u],
+        kvalues_rocmfpx_fp3_const[(w >>  9) & 7u]));
+    const int32_t q1 = pack32(i8vec4(
+        kvalues_rocmfpx_fp3_const[(w >> 12) & 7u],
+        kvalues_rocmfpx_fp3_const[(w >> 15) & 7u],
+        kvalues_rocmfpx_fp3_const[(w >> 18) & 7u],
+        kvalues_rocmfpx_fp3_const[(w >> 21) & 7u]));
+    const int32_t q_sum = dotPacked4x8EXT(q0, cache_b_qs[0]) + dotPacked4x8EXT(q1, cache_b_qs[1]);
+    return FLOAT_TYPE(float(cache_b_ds.x) * ue4m3_to_fp32(data_a[ib_a].e[iqs >> 1u]) * float(q_sum));
+}
+#endif
+
 #if defined(DATA_A_ROCMFPX_FP6)
 // 8 sequential 6-bit codes per call (iqs in 0..3): 6 bytes = 3 uint16_t loads.
 // Elements 0..15 share e[0] (iqs < 2), elements 16..31 share e[1] (iqs >= 2).
