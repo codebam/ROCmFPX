@@ -548,6 +548,40 @@ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
     }
 }
 
+#elif defined(DATA_A_ROCMFPX_FP3)
+
+// Half-scale UE4M3 without branches: subnormals are e * 2^-10, codes 127 and up are zero.
+float rocmfpx_fp3_scale(uint e) {
+    const float f = e < 8u ? float(e) * (1.0 / 1024.0) : uintBitsToFloat((e + 952u) << 20);
+    return e < 127u ? f : 0.0;
+}
+
+struct block_a_prefetch {
+    uint32_t qs;
+    uint32_t e;
+};
+
+block_a_prefetch block_a_load(uint ib, uint loadr) {
+    block_a_prefetch blk;
+    const uint b = loadr * 3u;
+    blk.qs = uint(data_a[ib].qs[b     ])
+           | (uint(data_a[ib].qs[b + 1u]) << 8u)
+           | (uint(data_a[ib].qs[b + 2u]) << 16u);
+    blk.e = uint(data_a_packed16[ib].e);
+    return blk;
+}
+
+void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bool in_bounds) {
+    // 8 sequential 3-bit codes per loadr (0..3) -> 2 packed int8x4 words in buf_a_qs
+    buf_a_qs[buf_ib * QPITCH + ks * (BK / 4) + loadr * 2    ] = uint32_t(rocmfpx_fp3_decode4(blk.qs));
+    buf_a_qs[buf_ib * QPITCH + ks * (BK / 4) + loadr * 2 + 1] = uint32_t(rocmfpx_fp3_decode4(blk.qs >> 12u));
+
+    if (loadr == 0) {
+        buf_a_d[(ks * KSCALES    ) * BM + buf_ib] = in_bounds ? rocmfpx_fp3_scale(blk.e & 0xFFu) : 0.0f;
+        buf_a_d[(ks * KSCALES + 1) * BM + buf_ib] = in_bounds ? rocmfpx_fp3_scale(blk.e >> 8u)   : 0.0f;
+    }
+}
+
 #endif
 
 // ===== B-side: load and store =====
