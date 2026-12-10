@@ -677,6 +677,7 @@ enum topk_moe_mode {
 
 enum rms_norm_mode {
     RMS_NORM_MUL,
+    RMS_NORM_SCALE,
     RMS_NORM_MUL_ADD,
     RMS_NORM_MUL_ADD_MUL,
     RMS_NORM_MUL_ROPE,
@@ -1185,6 +1186,7 @@ typedef std::vector<vk_submission> vk_sequence;
 // MUL_MAT_ID: fuse0 is the raw per-expert scale [n_expert], read at the selected expert id (GET_ROWS elided)
 #define MAT_VEC_FUSION_FLAGS_SCALE0_BYID 0x10
 #define MAT_VEC_FUSION_FLAGS_SCALE1_BYID 0x20
+#define MAT_VEC_FUSION_FLAGS_CONST_SCALE 0x40
 
 struct vk_staging_memcpy {
     vk_staging_memcpy(void * _dst, const void * _src, size_t _n) : dst(_dst), src(_src), n(_n) {}
