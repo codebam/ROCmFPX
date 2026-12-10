@@ -3680,6 +3680,12 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                     ggml_vk_create_pipeline(device, device->pipeline_expert_glu[1][GGML_TYPE_Q4_0_ROCMFP4_FAST], "mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_short",
                         mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_len, mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1,
                         sizeof(vk_mat_vec_id_push_constants), {er_short, 1, 1}, {device->subgroup_size, er_short}, 1, true, true, device->subgroup_size);
+                    ggml_vk_create_pipeline(device, device->pipeline_expert_glu[0][GGML_TYPE_Q3_0_ROCMFPX], "mul_mat_vec_id_rocmfpx_fp3_q8_1_f32_expert_glu",
+                        mul_mat_vec_id_rocmfpx_fp3_q8_1_f32_expert_glu_len, mul_mat_vec_id_rocmfpx_fp3_q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1,
+                        sizeof(vk_mat_vec_id_push_constants), {er_fp4, 1, 1}, {device->subgroup_size, er_fp4}, 1, true, true, device->subgroup_size);
+                    ggml_vk_create_pipeline(device, device->pipeline_expert_glu[1][GGML_TYPE_Q3_0_ROCMFPX], "mul_mat_vec_id_rocmfpx_fp3_q8_1_f32_expert_glu_short",
+                        mul_mat_vec_id_rocmfpx_fp3_q8_1_f32_expert_glu_len, mul_mat_vec_id_rocmfpx_fp3_q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1,
+                        sizeof(vk_mat_vec_id_push_constants), {er_short, 1, 1}, {device->subgroup_size, er_short}, 1, true, true, device->subgroup_size);
                 }
             } else {
                 ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_id_q8_1_f32[w][GGML_TYPE_ROCMIQ2_XXS], "mul_mat_vec_id_rocmiq2_xxs_q8_1_f32", arr_dmmv_id_rocmiq2_xxs_q8_1_f32_len[reduc], arr_dmmv_id_rocmiq2_xxs_q8_1_f32_data[reduc], "main", mul_mat_vec_id_num_bindings, sizeof(vk_mat_vec_id_push_constants), {1*rm_iq_int(0), 1, 1}, {wg_size_subgroup_int, 1*rm_iq_int(0)}, 1, true, use_subgroups, subgroup_size_int);
@@ -15742,10 +15748,12 @@ static bool ggml_vk_can_fuse_moe_glu(ggml_backend_vk_context * ctx, const struct
     const ggml_tensor * wg = mg->src[0];
     const ggml_tensor * y  = mu->src[1];
     const ggml_tensor * ids = mu->src[2];
-    if ((wu->type != GGML_TYPE_ROCMIQ2_XXS && wu->type != GGML_TYPE_IQ3_XXS && wu->type != GGML_TYPE_Q4_0_ROCMFP4_FAST) || wg->type != wu->type ||
+    if ((wu->type != GGML_TYPE_ROCMIQ2_XXS && wu->type != GGML_TYPE_IQ3_XXS &&
+         wu->type != GGML_TYPE_Q4_0_ROCMFP4_FAST && wu->type != GGML_TYPE_Q3_0_ROCMFPX) || wg->type != wu->type ||
         !device->pipeline_expert_glu[0][wu->type] || !ggml_are_same_shape(wu, wg) ||
         wu->nb[1] != wg->nb[1] || wu->nb[2] != wg->nb[2] || !ggml_vk_dim01_contiguous(wu) || !ggml_vk_dim01_contiguous(wg) ||
-        wu->ne[0] % ggml_blck_size(wu->type) != 0 || (wu->type == GGML_TYPE_Q4_0_ROCMFP4_FAST && wu->ne[0] % 64 != 0)) {
+        wu->ne[0] % ggml_blck_size(wu->type) != 0 ||
+        ((wu->type == GGML_TYPE_Q4_0_ROCMFP4_FAST || wu->type == GGML_TYPE_Q3_0_ROCMFPX) && wu->ne[0] % 64 != 0)) {
         return false;
     }
     if (mg->src[1] != y || mg->src[2] != ids || ids->type != GGML_TYPE_I32 || ids->ne[1] != 1 || mu->ne[2] != 1) {

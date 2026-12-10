@@ -1893,6 +1893,12 @@ struct block_rocmfpx_fp3
     uint8_t e[2];
 };
 
+struct block_rocmfpx_fp3_packed16
+{
+    uint16_t qs[6];
+    uint16_t e;
+};
+
 struct block_rocmfpx_fp6
 {
     uint8_t qs[24];
@@ -1923,6 +1929,7 @@ struct block_rocmfpx_fp8
 #define QUANT_R QUANT_R_ROCMFPX_FP8
 #define QUANT_AUXF 1
 #define A_TYPE block_rocmfpx_fp3
+#define A_TYPE_PACKED16 block_rocmfpx_fp3_packed16
 #endif
 
 #if defined(DATA_A_ROCMFPX_FP6)
@@ -2383,6 +2390,19 @@ const int8_t kvalues_rocmfpx_fp3_const[8] = {
     int8_t(0), int8_t(1), int8_t(2), int8_t(4),
     int8_t(0), int8_t(-1), int8_t(-2), int8_t(-4)
 };
+
+// Pure-ALU SWAR decode of four 3-bit ROCmFP3 codes in bits [11:0] of w into packed int8x4.
+// Avoids dynamic indexing into kvalues_rocmfpx_fp3_const (which spills to scratch on RADV).
+int32_t rocmfpx_fp3_decode4(const uint w) {
+    const uint c = (w & 7u)
+                 | (((w >> 3) & 7u) << 8)
+                 | (((w >> 6) & 7u) << 16)
+                 | (((w >> 9) & 7u) << 24);
+    const uint m = c & 0x03030303u;
+    const uint v = m + ((m & (m >> 1)) & 0x01010101u); // {0,1,2,3} -> {0,1,2,4}
+    const uint t = (v << 1) & (((c >> 2) & 0x01010101u) * 0xFFu);
+    return int32_t(((v | 0x80808080u) - t) ^ 0x80808080u);
+}
 
 const int8_t kvalues_rocmfpx_fp6_const[64] = {
     int8_t(0), int8_t(1), int8_t(2), int8_t(3), int8_t(4), int8_t(5), int8_t(6), int8_t(7),

@@ -208,25 +208,21 @@ FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
 #endif
 
 #if defined(DATA_A_ROCMFPX_FP3)
-// 8 sequential 3-bit codes per call (iqs in 0..3): 24 bits = 3 bytes.
-// Elements 0..15 share e[0] (iqs < 2), elements 16..31 share e[1] (iqs >= 2).
+// 16 sequential 3-bit codes per call (iqs in 0..1): 48 bits = 3 uint16_t loads, sharing e[iqs].
 FLOAT_TYPE mmvq_dot_product(const uint ib_a, const uint iqs) {
     const uint b = iqs * 3u;
-    const uint w = uint(data_a[ib_a].qs[b     ])
-                 | (uint(data_a[ib_a].qs[b + 1u]) << 8)
-                 | (uint(data_a[ib_a].qs[b + 2u]) << 16);
-    const int32_t q0 = pack32(i8vec4(
-        kvalues_rocmfpx_fp3_const[ w        & 7u],
-        kvalues_rocmfpx_fp3_const[(w >>  3) & 7u],
-        kvalues_rocmfpx_fp3_const[(w >>  6) & 7u],
-        kvalues_rocmfpx_fp3_const[(w >>  9) & 7u]));
-    const int32_t q1 = pack32(i8vec4(
-        kvalues_rocmfpx_fp3_const[(w >> 12) & 7u],
-        kvalues_rocmfpx_fp3_const[(w >> 15) & 7u],
-        kvalues_rocmfpx_fp3_const[(w >> 18) & 7u],
-        kvalues_rocmfpx_fp3_const[(w >> 21) & 7u]));
-    const int32_t q_sum = dotPacked4x8EXT(q0, cache_b_qs[0]) + dotPacked4x8EXT(q1, cache_b_qs[1]);
-    return FLOAT_TYPE(float(cache_b_ds.x) * ue4m3_to_fp32(data_a[ib_a].e[iqs >> 1u]) * float(q_sum));
+    const uint u0 = uint(data_a_packed16[ib_a].qs[b     ]);
+    const uint u1 = uint(data_a_packed16[ib_a].qs[b + 1u]);
+    const uint u2 = uint(data_a_packed16[ib_a].qs[b + 2u]);
+    const uint w0 = u0 | (u1 << 16u);
+    const uint w1 = (u1 >> 8u) | (u2 << 8u);
+    const int32_t q_sum =
+        dotPacked4x8EXT(rocmfpx_fp3_decode4(w0       ), cache_b_qs[0]) +
+        dotPacked4x8EXT(rocmfpx_fp3_decode4(w0 >> 12u), cache_b_qs[1]) +
+        dotPacked4x8EXT(rocmfpx_fp3_decode4(w1       ), cache_b_qs[2]) +
+        dotPacked4x8EXT(rocmfpx_fp3_decode4(w1 >> 12u), cache_b_qs[3]);
+    const uint8_t e = uint8_t((uint(data_a_packed16[ib_a].e) >> (iqs * 8u)) & 0xFFu);
+    return FLOAT_TYPE(float(cache_b_ds.x) * ue4m3_to_fp32(e) * float(q_sum));
 }
 #endif
 

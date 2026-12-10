@@ -132,10 +132,7 @@ int32_t rocmfpx_mm_fp3_pack4_window(uint ib, uint idx) {
         bits |= uint(data_a[ib].qs[byte_pos + 2u]) << 16;
     }
     bits = (bits >> sh) & 0xFFFu;
-    return pack32(i8vec4(kvalues_rocmfpx_fp3_const[ bits        & 7u],
-                         kvalues_rocmfpx_fp3_const[(bits >> 3) & 7u],
-                         kvalues_rocmfpx_fp3_const[(bits >> 6) & 7u],
-                         kvalues_rocmfpx_fp3_const[(bits >> 9) & 7u]));
+    return rocmfpx_fp3_decode4(bits);
 }
 
 vec4 rocmfpx_mm_fp3_vec4(uint ib, uint idx) {
