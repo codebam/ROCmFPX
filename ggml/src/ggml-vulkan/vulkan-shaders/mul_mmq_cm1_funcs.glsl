@@ -504,7 +504,7 @@ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
     }
 }
 
-#elif defined(DATA_A_ROCMFP4_FAST)
+#elif defined(DATA_A_ROCMFP4) || defined(DATA_A_ROCMFP4_FAST)
 
 // Four 4-bit codes, one per byte, to int8 codebook values:
 // magnitudes {0,1,2,3,4,6,8,10}, bit 3 is the sign.
@@ -530,11 +530,17 @@ struct block_a_prefetch {
 
 block_a_prefetch block_a_load(uint ib, uint loadr) {
     block_a_prefetch blk;
+#if defined(DATA_A_ROCMFP4)
+    blk.qs = pack32(u16vec2(data_a_packed16[ib].qs[loadr * 2],
+                            data_a_packed16[ib].qs[loadr * 2 + 1]));
+    blk.e = uint(data_a_packed16[ib].e);
+#else
     blk.qs = pack32(u8vec4(data_a[ib].qs[loadr * 4],
                             data_a[ib].qs[loadr * 4 + 1],
                             data_a[ib].qs[loadr * 4 + 2],
                             data_a[ib].qs[loadr * 4 + 3]));
     blk.e = uint(data_a[ib].e);
+#endif
     return blk;
 }
 
@@ -544,7 +550,12 @@ void block_a_to_shmem(block_a_prefetch blk, uint buf_ib, uint ks, uint loadr, bo
     buf_a_qs[buf_ib * QPITCH + ks * (BK / 4) + loadr + 4] = rocmfp4_codes_to_i8((blk.qs >> 4) & 0x0F0F0F0F);
 
     if (loadr == 0) {
+#if defined(DATA_A_ROCMFP4)
+        buf_a_d[(ks * KSCALES    ) * BM + buf_ib] = in_bounds ? rocmfp4_scale(blk.e & 0xFFu) : 0.0f;
+        buf_a_d[(ks * KSCALES + 1) * BM + buf_ib] = in_bounds ? rocmfp4_scale(blk.e >> 8u)   : 0.0f;
+#else
         buf_a_d[ks * BM + buf_ib] = in_bounds ? rocmfp4_scale(blk.e) : 0.0f;
+#endif
     }
 }
 

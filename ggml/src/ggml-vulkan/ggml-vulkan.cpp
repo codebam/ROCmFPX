@@ -1886,7 +1886,7 @@ static bool ggml_vk_matmul_cm1_int_shmem_support(const vk_device& device, const 
             has_dm = true;                          break;
         case GGML_TYPE_IQ4_NL: case GGML_TYPE_IQ4_XS: case GGML_TYPE_MXFP4:
             has_kvalues = true;                     break;
-        case GGML_TYPE_Q3_K: case GGML_TYPE_Q6_K: case GGML_TYPE_Q3_0_ROCMFPX:
+        case GGML_TYPE_Q3_K: case GGML_TYPE_Q6_K: case GGML_TYPE_Q4_0_ROCMFP4: case GGML_TYPE_Q3_0_ROCMFPX:
             kscales2 = true;                        break;
         case GGML_TYPE_NVFP4:
             kscales2 = true; has_kvalues = true;    break;
@@ -2254,7 +2254,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                                      t == GGML_TYPE_Q4_K || t == GGML_TYPE_Q5_K ||
                                      t == GGML_TYPE_Q6_K || t == GGML_TYPE_IQ3_S);
             const bool cm1_k_tile = (t == GGML_TYPE_Q3_K || t == GGML_TYPE_Q6_K ||
-                                     t == GGML_TYPE_NVFP4 || t == GGML_TYPE_Q3_0_ROCMFPX);
+                                     t == GGML_TYPE_NVFP4 || t == GGML_TYPE_Q4_0_ROCMFP4 ||
+                                     t == GGML_TYPE_Q3_0_ROCMFPX);
 
             const auto & s_int   = use_cm1_int ? (cm1_k_tile ? s_warptile_mmq_cm1_int_k : s_warptile_mmq_cm1_int)
                                                : (is_k_quant  ? s_warptile_mmq_int_k     : s_warptile_mmq_int);
@@ -3076,8 +3077,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             cm1_create_mmq({GGML_TYPE_Q5_K,   GGML_TYPE_Q8_1, true, false}, tc_mmq_cm1_int_id,   "matmul_id_subgroup_q5_k_q8_1",   matmul_id_subgroup_q5_k_q8_1_cm1_len,   matmul_id_subgroup_q5_k_q8_1_cm1_data,   sizeof(vk_mat_mat_id_push_constants), mul_mat_id_param_count);
             cm1_create_mmq({GGML_TYPE_Q6_K,   GGML_TYPE_Q8_1, true, false}, tc_mmq_cm1_int_k_id, "matmul_id_subgroup_q6_k_q8_1",   matmul_id_subgroup_q6_k_q8_1_cm1_len,   matmul_id_subgroup_q6_k_q8_1_cm1_data,   sizeof(vk_mat_mat_id_push_constants), mul_mat_id_param_count);
             if (!rdna4) { cm1_create_mmq({GGML_TYPE_NVFP4, GGML_TYPE_Q8_1, true, false}, tc_mmq_cm1_int_k_id, "matmul_id_subgroup_nvfp4_q8_1",  matmul_id_subgroup_nvfp4_q8_1_cm1_len,  matmul_id_subgroup_nvfp4_q8_1_cm1_data,  sizeof(vk_mat_mat_id_push_constants), mul_mat_id_param_count); }
-            // ROCmFP4_FAST MoE: int8 is faster than f16 on RDNA3. Plain ROCmFP4 stays on the f16
-            // path, its two scales per 32 values cost the int8 kernel more than int8 saves.
+            // ROCmFPX MoE: int8 coopmat1 is faster than f16 on RDNA3.
+            if (!rdna4) { cm1_create_mmq({GGML_TYPE_Q4_0_ROCMFP4, GGML_TYPE_Q8_1, true, false}, tc_mmq_cm1_int_k_id, "matmul_id_subgroup_rocmfp4_q8_1", matmul_id_subgroup_rocmfp4_q8_1_cm1_len, matmul_id_subgroup_rocmfp4_q8_1_cm1_data, sizeof(vk_mat_mat_id_push_constants), mul_mat_id_param_count); }
             if (!rdna4) { cm1_create_mmq({GGML_TYPE_Q4_0_ROCMFP4_FAST, GGML_TYPE_Q8_1, true, false}, tc_mmq_cm1_int_id, "matmul_id_subgroup_rocmfp4_fast_q8_1", matmul_id_subgroup_rocmfp4_fast_q8_1_cm1_len, matmul_id_subgroup_rocmfp4_fast_q8_1_cm1_data, sizeof(vk_mat_mat_id_push_constants), mul_mat_id_param_count); }
             if (!rdna4) { cm1_create_mmq({GGML_TYPE_Q3_0_ROCMFPX, GGML_TYPE_Q8_1, true, false}, tc_mmq_cm1_int_k_id, "matmul_id_subgroup_rocmfpx_fp3_q8_1", matmul_id_subgroup_rocmfpx_fp3_q8_1_cm1_len, matmul_id_subgroup_rocmfpx_fp3_q8_1_cm1_data, sizeof(vk_mat_mat_id_push_constants), mul_mat_id_param_count); }
         }
@@ -3675,6 +3676,12 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 #undef CREATE_EXPERT
                 if (w == 0) {
                     const uint32_t er_fp4 = 8;
+                    ggml_vk_create_pipeline(device, device->pipeline_expert_glu[0][GGML_TYPE_Q4_0_ROCMFP4], "mul_mat_vec_id_rocmfp4_q8_1_f32_expert_glu",
+                        mul_mat_vec_id_rocmfp4_q8_1_f32_expert_glu_len, mul_mat_vec_id_rocmfp4_q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1,
+                        sizeof(vk_mat_vec_id_push_constants), {er_fp4, 1, 1}, {device->subgroup_size, er_fp4}, 1, true, true, device->subgroup_size);
+                    ggml_vk_create_pipeline(device, device->pipeline_expert_glu[1][GGML_TYPE_Q4_0_ROCMFP4], "mul_mat_vec_id_rocmfp4_q8_1_f32_expert_glu_short",
+                        mul_mat_vec_id_rocmfp4_q8_1_f32_expert_glu_len, mul_mat_vec_id_rocmfp4_q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1,
+                        sizeof(vk_mat_vec_id_push_constants), {er_short, 1, 1}, {device->subgroup_size, er_short}, 1, true, true, device->subgroup_size);
                     ggml_vk_create_pipeline(device, device->pipeline_expert_glu[0][GGML_TYPE_Q4_0_ROCMFP4_FAST], "mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu",
                         mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_len, mul_mat_vec_id_rocmfp4_fast_q8_1_f32_expert_glu_data, "main", mul_mat_vec_id_num_bindings + 1,
                         sizeof(vk_mat_vec_id_push_constants), {er_fp4, 1, 1}, {device->subgroup_size, er_fp4}, 1, true, true, device->subgroup_size);
@@ -15750,11 +15757,12 @@ static bool ggml_vk_can_fuse_moe_glu(ggml_backend_vk_context * ctx, const struct
     const ggml_tensor * y  = mu->src[1];
     const ggml_tensor * ids = mu->src[2];
     if ((wu->type != GGML_TYPE_ROCMIQ2_XXS && wu->type != GGML_TYPE_IQ3_XXS &&
-         wu->type != GGML_TYPE_Q4_0_ROCMFP4_FAST && wu->type != GGML_TYPE_Q3_0_ROCMFPX) || wg->type != wu->type ||
+         wu->type != GGML_TYPE_Q4_0_ROCMFP4 && wu->type != GGML_TYPE_Q4_0_ROCMFP4_FAST &&
+         wu->type != GGML_TYPE_Q3_0_ROCMFPX) || wg->type != wu->type ||
         !device->pipeline_expert_glu[0][wu->type] || !ggml_are_same_shape(wu, wg) ||
         wu->nb[1] != wg->nb[1] || wu->nb[2] != wg->nb[2] || !ggml_vk_dim01_contiguous(wu) || !ggml_vk_dim01_contiguous(wg) ||
         wu->ne[0] % ggml_blck_size(wu->type) != 0 ||
-        ((wu->type == GGML_TYPE_Q4_0_ROCMFP4_FAST || wu->type == GGML_TYPE_Q3_0_ROCMFPX) && wu->ne[0] % 64 != 0)) {
+        ((wu->type == GGML_TYPE_Q4_0_ROCMFP4 || wu->type == GGML_TYPE_Q4_0_ROCMFP4_FAST || wu->type == GGML_TYPE_Q3_0_ROCMFPX) && wu->ne[0] % 64 != 0)) {
         return false;
     }
     if (mg->src[1] != y || mg->src[2] != ids || ids->type != GGML_TYPE_I32 || ids->ne[1] != 1 || mu->ne[2] != 1) {

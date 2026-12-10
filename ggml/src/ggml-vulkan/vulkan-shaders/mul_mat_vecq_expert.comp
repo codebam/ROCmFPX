@@ -38,7 +38,7 @@ layout (binding = 6) readonly buffer AG_PACKED16 {A_TYPE_PACKED16 data_ag_packed
 #endif
 #endif
 
-#if defined(DATA_A_ROCMFP4_FAST) || defined(DATA_A_ROCMFPX_FP3)
+#if defined(DATA_A_ROCMFP4) || defined(DATA_A_ROCMFP4_FAST) || defined(DATA_A_ROCMFPX_FP3)
 #define BLOCKS_PER_GROUP 2u
 #else
 #define GROUPS_PER_BLOCK 4u
@@ -143,6 +143,56 @@ float group_dot(const group_t q, const uint g, const ivec4 bq[4], const vec2 bd)
     return 0.25 * q.d * r;
 }
 
+#elif defined(DATA_A_ROCMFP4)
+void init_tables() {}
+
+// Two 32-weight block_rocmfp4 blocks = 64 weights matching half a block_q8_1_x4
+struct group_t {
+    uint32_t q0[4];
+    uint32_t q1[4];
+    uint16_t e0;
+    uint16_t e1;
+};
+
+#define LOAD_ROCMFP4_BLK(BUF16, ib, qarr, eout) \
+    qarr[0] = pack32(u16vec2(BUF16[ib].qs[0], BUF16[ib].qs[1])); \
+    qarr[1] = pack32(u16vec2(BUF16[ib].qs[2], BUF16[ib].qs[3])); \
+    qarr[2] = pack32(u16vec2(BUF16[ib].qs[4], BUF16[ib].qs[5])); \
+    qarr[3] = pack32(u16vec2(BUF16[ib].qs[6], BUF16[ib].qs[7])); \
+    eout = BUF16[ib].e;
+
+#define LOAD_GROUP(BUF, BUF16, ib, g, q) \
+    LOAD_ROCMFP4_BLK(BUF16, ib, q.q0, q.e0) \
+    LOAD_ROCMFP4_BLK(BUF16, (ib) + 1u, q.q1, q.e1)
+
+int32_t rocmfp4_decode4(const uint32_t v) {
+    const uint32_t c = v & 0x0F0F0F0Fu;
+    const uint32_t m = c & 0x07070707u;
+    const uint32_t val = m + (m & (((m >> 2) & 0x01010101u) * 3u));
+    const uint32_t t = (val << 1) & (((c >> 3) & 0x01010101u) * 0xFFu);
+    return int32_t(((val | 0x80808080u) - t) ^ 0x80808080u);
+}
+
+float rocmfp4_blk_dot(const uint32_t q[4], const uint16_t e, const ivec4 bq_lo, const ivec4 bq_hi, const float bd) {
+    const int32_t s0 =
+        dotPacked4x8EXT(rocmfp4_decode4(q[0]),       bq_lo.x) +
+        dotPacked4x8EXT(rocmfp4_decode4(q[1]),       bq_lo.y) +
+        dotPacked4x8EXT(rocmfp4_decode4(q[2]),       bq_lo.z) +
+        dotPacked4x8EXT(rocmfp4_decode4(q[3]),       bq_lo.w);
+    const int32_t s1 =
+        dotPacked4x8EXT(rocmfp4_decode4(q[0] >> 4u), bq_hi.x) +
+        dotPacked4x8EXT(rocmfp4_decode4(q[1] >> 4u), bq_hi.y) +
+        dotPacked4x8EXT(rocmfp4_decode4(q[2] >> 4u), bq_hi.z) +
+        dotPacked4x8EXT(rocmfp4_decode4(q[3] >> 4u), bq_hi.w);
+    const uint eu = uint(e);
+    return bd * fma(ue4m3_to_fp32(uint8_t(eu & 0xFFu)), float(s0),
+                    ue4m3_to_fp32(uint8_t(eu >> 8u)) * float(s1));
+}
+
+float group_dot(const group_t q, const uint g, const ivec4 bq[4], const vec2 bd) {
+    return rocmfp4_blk_dot(q.q0, q.e0, bq[0], bq[1], bd.x)
+         + rocmfp4_blk_dot(q.q1, q.e1, bq[2], bq[3], bd.y);
+}
 #elif defined(DATA_A_ROCMFP4_FAST)
 void init_tables() {}
 
@@ -330,7 +380,7 @@ void main() {
     get_offsets(a_offset, b_offset, d_offset);
 
     const uint nb  = p.ncols / QUANT_K;          // blocks per row
-#if defined(DATA_A_ROCMFP4_FAST) || defined(DATA_A_ROCMFPX_FP3)
+#if defined(DATA_A_ROCMFP4) || defined(DATA_A_ROCMFP4_FAST) || defined(DATA_A_ROCMFPX_FP3)
     const uint ng  = nb / BLOCKS_PER_GROUP;      // 64-weight groups per row
 #else
     const uint ng  = GROUPS_PER_BLOCK * nb;      // 64-weight groups per row
@@ -351,7 +401,7 @@ void main() {
         ivec4 bq[4];
         vec2 bd;
         load_b(bx0, j, bq, bd);
-#if defined(DATA_A_ROCMFP4_FAST) || defined(DATA_A_ROCMFPX_FP3)
+#if defined(DATA_A_ROCMFP4) || defined(DATA_A_ROCMFP4_FAST) || defined(DATA_A_ROCMFPX_FP3)
         const uint ib0 = a_offset + (first_row + rg) * nb + j * BLOCKS_PER_GROUP;
         const uint g = 0u;
 #else
@@ -386,7 +436,7 @@ void main() {
                     vec2 bd;
                     load_b(bx0, c, bq, bd);
                     float v, vg;
-#if defined(DATA_A_ROCMFP4_FAST) || defined(DATA_A_ROCMFPX_FP3)
+#if defined(DATA_A_ROCMFP4) || defined(DATA_A_ROCMFP4_FAST) || defined(DATA_A_ROCMFPX_FP3)
                     row_dots(ibr + c * BLOCKS_PER_GROUP, 0u, bq, bd, v, vg);
 #else
                     row_dots(ibr + c / GROUPS_PER_BLOCK, c % GROUPS_PER_BLOCK, bq, bd, v, vg);

@@ -651,7 +651,7 @@ void matmul_shaders(bool fp16, MatMulIdType matmul_id_type, bool coopmat, bool c
 
         if (!f16acc && coopmat && (tname == "q4_0" || tname == "q4_1" || tname == "q5_0" || tname == "q5_1" || tname == "q8_0" || tname == "iq4_nl" || tname == "iq4_xs" || tname == "mxfp4"
                      || tname == "q3_k" || tname == "q4_k" || tname == "q5_k" || tname == "q6_k" || tname == "nvfp4"
-                     || ((tname == "rocmfp4_fast" || tname == "rocmfpx_fp3") && matmul_id_type == MatMulIdType::SUBGROUP))) {
+                     || ((tname == "rocmfp4" || tname == "rocmfp4_fast" || tname == "rocmfpx_fp3") && matmul_id_type == MatMulIdType::SUBGROUP))) {
             string_to_spv(shader_name + "_" + tname + "_q8_1", "mul_mmq_cm1.comp", merge_maps(merge_maps(base_dict, float_type_dict), {{data_a_key, "1"}, {"D_TYPE", "float"}, {"D_TYPE_VEC4", "vec4"}}), fp16, coopmat, coopmat2, f16acc);
         }
 
@@ -862,7 +862,7 @@ void process_shaders() {
             string_to_spv("mul_mat_vec_id_" + tname + "_q8_1_f32_expert", "mul_mat_vecq_expert.comp", merge_maps(base_dict, {{"MUL_MAT_ID", "1"}, {data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}}));
             string_to_spv("mul_mat_vec_id_" + tname + "_q8_1_f32_expert_glu", "mul_mat_vecq_expert.comp", merge_maps(base_dict, {{"MUL_MAT_ID", "1"}, {data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"GATE_GLU", "1"}}));
         }
-        if (tname == "rocmfp4_fast" || tname == "rocmfpx_fp3") {
+        if (tname == "rocmfp4" || tname == "rocmfp4_fast" || tname == "rocmfpx_fp3") {
             string_to_spv("mul_mat_vec_id_" + tname + "_q8_1_f32_expert_glu", "mul_mat_vecq_expert.comp", merge_maps(base_dict, {{"MUL_MAT_ID", "1"}, {data_a_key, "1"}, {"D_TYPE", "float"}, {"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV2", "vec2"}, {"ACC_TYPE", "float"}, {"GATE_GLU", "1"}}));
         }
 #endif
