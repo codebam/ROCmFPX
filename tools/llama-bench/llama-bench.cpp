@@ -2370,7 +2370,13 @@ int llama_bench(int argc, char ** argv) {
                 llama_model_free(lmodel);
             }
 
-            lmodel = llama_model_load_from_file(inst.model.c_str(), mparams);
+            const char * ple_env = std::getenv("LLAMA_BENCH_PLE");
+            if (ple_env && ple_env[0] != '\0') {
+                const char * paths[2] = { inst.model.c_str(), ple_env };
+                lmodel = llama_model_load_from_splits(paths, 2, mparams);
+            } else {
+                lmodel = llama_model_load_from_file(inst.model.c_str(), mparams);
+            }
             if (lmodel == NULL) {
                 fprintf(stderr, "%s: error: failed to load model '%s'\n", __func__, inst.model.c_str());
                 return 1;
